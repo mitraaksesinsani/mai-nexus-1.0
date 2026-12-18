@@ -1,12 +1,15 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { FolderKanban, Plus, Search, MapPin, Calendar, Users, Loader2, Pencil, Trash2, History, GitCommit, FileText, CheckCircle2, PlayCircle, PauseCircle, Phone, MoreHorizontal, Eye, Hash } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { FolderKanban, Plus, Search, MapPin, Calendar, Users, Loader2, Pencil, Trash2, History, GitCommit, FileText, CheckCircle2, PlayCircle, PauseCircle, Phone, MoreHorizontal, Eye, Hash, Download, Upload, FileSpreadsheet, X } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import api from '@/lib/api';
 import { toast } from 'sonner';
 import StatusBadge from '@/components/shared/StatusBadge';
 import { formatDate } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { ColumnHeaderFilterSort, SortDirection } from '@/components/shared/ColumnHeaderFilterSort';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
@@ -75,6 +78,32 @@ export default function ProjectsPage() {
   // Delete State
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  // Bulk Select & Bulk Delete State
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [isBulkDeleteOpen, setIsBulkDeleteOpen] = useState(false);
+  const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+
+  // Excel Import State
+  const [isImporting, setIsImporting] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Column Filter & Sort State
+  type ColumnSortKey = 'projectCode' | 'projectName' | 'customer' | 'region' | 'startDate' | 'pic' | 'status';
+  const [columnSort, setColumnSort] = useState<{ key: ColumnSortKey | null; direction: SortDirection }>({
+    key: null,
+    direction: null,
+  });
+  const [columnFilters, setColumnFilters] = useState({
+    projectCode: '',
+    projectName: '',
+    customer: '',
+    region: '',
+    startDateFrom: '',
+    startDateTo: '',
+    pic: '',
+    status: [] as string[],
+  });
 
   // View State
   const [viewProject, setViewProject] = useState<any | null>(null);
@@ -202,6 +231,7 @@ export default function ProjectsPage() {
     try {
       await api.delete(`/api/projects?id=${deleteId}`);
       toast.success('Project deleted successfully');
+      setSelectedIds((prev) => prev.filter((id) => id !== deleteId));
       setDeleteId(null);
       fetchProjects();
     } catch (error: any) {
@@ -210,6 +240,290 @@ export default function ProjectsPage() {
       toast.error(errMsg);
     } finally {
       setIsDeleting(false);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    if (selectedIds.length === 0) return;
+    setIsBulkDeleting(true);
+    try {
+      const { data } = await api.delete('/api/projects', { data: { ids: selectedIds } });
+      toast.success(data?.message || `${selectedIds.length} projects deleted`);
+      setSelectedIds([]);
+      setIsBulkDeleteOpen(false);
+      fetchProjects();
+    } catch (error: any) {
+      console.error('Failed to bulk delete projects:', error);
+      const errMsg = error.response?.data?.message || 'Failed to delete selected projects';
+      toast.error(errMsg);
+    } finally {
+      setIsBulkDeleting(false);
+    }
+  };
+
+  const hasActiveColumnFilters =
+    Boolean(columnFilters.projectCode.trim()) ||
+    Boolean(columnFilters.projectName.trim()) ||
+    Boolean(columnFilters.customer.trim()) ||
+    Boolean(columnFilters.region.trim()) ||
+    Boolean(columnFilters.startDateFrom) ||
+    Boolean(columnFilters.startDateTo) ||
+    Boolean(columnFilters.pic.trim()) ||
+    columnFilters.status.length > 0 ||
+    Boolean(columnSort.key && columnSort.direction);
+
+  const resetColumnFiltersAndSort = () => {
+    setColumnFilters({
+      projectCode: '',
+      projectName: '',
+      customer: '',
+      region: '',
+      startDateFrom: '',
+      startDateTo: '',
+      pic: '',
+      status: [],
+    });
+    setColumnSort({ key: null, direction: null });
+  };
+
+  const handleColumnSortChange = (key: ColumnSortKey, direction: SortDirection) => {
+    setColumnSort(direction ? { key, direction } : { key: null, direction: null });
+    setPage(1);
+  };
+
+  const processedProjects = useMemo(() => {
+    const filtered = projects.filter((p) => {
+      if (
+        columnFilters.projectCode.trim() &&
+        !(p.projectCode || '').toLowerCase().includes(columnFilters.projectCode.trim().toLowerCase())
+      ) {
+        return false;
+      }
+      if (
+        columnFilters.projectName.trim() &&
+        !(p.projectName || '').toLowerCase().includes(columnFilters.projectName.trim().toLowerCase()) &&
+        !(p.projectType || '').toLowerCase().includes(columnFilters.projectName.trim().toLowerCase())
+      ) {
+        return false;
+      }
+      if (
+        columnFilters.customer.trim() &&
+        !(p.customer || '').toLowerCase().includes(columnFilters.customer.trim().toLowerCase())
+      ) {
+        return false;
+      }
+      if (
+        columnFilters.region.trim() &&
+        !(p.region || '').toLowerCase().includes(columnFilters.region.trim().toLowerCase())
+      ) {
+        return false;
+      }
+      if (
+        columnFilters.pic.trim() &&
+        !(p.pic || '').toLowerCase().includes(columnFilters.pic.trim().toLowerCase())
+      ) {
+        return false;
+      }
+      if (columnFilters.status.length > 0 && !columnFilters.status.includes(p.status)) {
+        return false;
+      }
+      if (columnFilters.startDateFrom || columnFilters.startDateTo) {
+        const pDate = p.startDate ? new Date(p.startDate).toISOString().split('T')[0] : '';
+        if (!pDate) return false;
+        if (columnFilters.startDateFrom && pDate < columnFilters.startDateFrom) return false;
+        if (columnFilters.startDateTo && pDate > columnFilters.startDateTo) return false;
+      }
+      return true;
+    });
+
+    if (!columnSort.key || !columnSort.direction) {
+      return filtered;
+    }
+
+    const sortKey = columnSort.key;
+    const dir = columnSort.direction === 'asc' ? 1 : -1;
+
+    return [...filtered].sort((a, b) => {
+      if (sortKey === 'startDate') {
+        const timeA = a.startDate ? new Date(a.startDate).getTime() : 0;
+        const timeB = b.startDate ? new Date(b.startDate).getTime() : 0;
+        return (timeA - timeB) * dir;
+      }
+      const valA = String(a[sortKey] || '').toLowerCase();
+      const valB = String(b[sortKey] || '').toLowerCase();
+      return valA.localeCompare(valB) * dir;
+    });
+  }, [projects, columnFilters, columnSort]);
+
+  const paginatedProjects = useMemo(() => {
+    return processedProjects.slice((page - 1) * pageSize, page * pageSize);
+  }, [processedProjects, page, pageSize]);
+
+  const isAllPageSelected =
+    paginatedProjects.length > 0 && paginatedProjects.every((p) => selectedIds.includes(p.id));
+
+  const toggleSelectAllPage = (checked: boolean) => {
+    const pageIds = paginatedProjects.map((p) => p.id);
+    if (checked) {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...pageIds])));
+    } else {
+      setSelectedIds((prev) => prev.filter((id) => !pageIds.includes(id)));
+    }
+  };
+
+  const toggleSelectOne = (id: string, checked: boolean) => {
+    if (checked) {
+      setSelectedIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    } else {
+      setSelectedIds((prev) => prev.filter((item) => item !== id));
+    }
+  };
+
+  const handleExport = (format: 'xlsx' | 'csv') => {
+    const sourceRows =
+      selectedIds.length > 0
+        ? processedProjects.filter((p) => selectedIds.includes(p.id))
+        : processedProjects;
+
+    if (sourceRows.length === 0) {
+      toast.error('Tidak ada data project untuk di-export');
+      return;
+    }
+
+    const exportData = sourceRows.map((p) => ({
+      'Project ID': p.projectCode || '',
+      'Project Name': p.projectName || '',
+      'Project Type': p.projectType || '',
+      Customer: p.customer || '',
+      Region: p.region || '',
+      'Start Date': p.startDate ? new Date(p.startDate).toISOString().split('T')[0] : '',
+      PIC: p.pic || '',
+      'WhatsApp Number': p.whatsappNumber || '',
+      Status: p.status || '',
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(exportData);
+    const dateSuffix = new Date().toISOString().split('T')[0];
+
+    if (format === 'xlsx') {
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Projects');
+      XLSX.writeFile(wb, `Projects_Export_${dateSuffix}.xlsx`);
+    } else {
+      const csvContent = '\uFEFF' + XLSX.utils.sheet_to_csv(ws);
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `Projects_Export_${dateSuffix}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    }
+
+    toast.success(`Berhasil export ${sourceRows.length} project ke ${format.toUpperCase()}`);
+  };
+
+  const handleDownloadTemplate = () => {
+    const templateRows = [
+      {
+        'Project ID': 'PRJ-2026-001',
+        'Project Name *': 'Fiber Optic Jakarta - Bandung',
+        Customer: 'PT Telkom Indonesia',
+        Region: 'Jawa Barat',
+        'Start Date (YYYY-MM-DD)': '2026-05-01',
+        PIC: 'Budi Santoso',
+        'WhatsApp Number': '6281234567890',
+        'Project Type': 'FTTx',
+        Status: 'PLANNING',
+      },
+    ];
+
+    const guideRows = [
+      { Kolom: 'Project ID', Keterangan: 'Opsional. Kosongkan jika ingin auto-generate (PRJ-YYYY-XXX).' },
+      { Kolom: 'Project Name *', Keterangan: 'Wajib diisi.' },
+      { Kolom: 'Customer', Keterangan: 'Nama customer / klien.' },
+      { Kolom: 'Region', Keterangan: 'Wilayah / area project.' },
+      { Kolom: 'Start Date (YYYY-MM-DD)', Keterangan: 'Format tanggal YYYY-MM-DD (contoh: 2026-05-01).' },
+      { Kolom: 'PIC', Keterangan: 'Nama Person in Charge.' },
+      { Kolom: 'WhatsApp Number', Keterangan: 'Nomor WhatsApp format internasional (contoh: 6281234567890).' },
+      { Kolom: 'Project Type', Keterangan: 'Pilihan: FTTx, OSP, ISP, Tower, Maintenance, Others.' },
+      { Kolom: 'Status', Keterangan: 'Pilihan: PLANNING, IN_PROGRESS, COMPLETED, ON_HOLD (default: PLANNING).' },
+    ];
+
+    const wb = XLSX.utils.book_new();
+    const wsTemplate = XLSX.utils.json_to_sheet(templateRows);
+    const wsGuide = XLSX.utils.json_to_sheet(guideRows);
+    XLSX.utils.book_append_sheet(wb, wsTemplate, 'Template Projects');
+    XLSX.utils.book_append_sheet(wb, wsGuide, 'Panduan');
+    XLSX.writeFile(wb, 'Projects_Import_Template.xlsx');
+    toast.success('Template Excel berhasil diunduh');
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setIsImporting(true);
+    try {
+      const buffer = await file.arrayBuffer();
+      const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
+      const firstSheetName = wb.SheetNames[0];
+      if (!firstSheetName) {
+        toast.error('File Excel tidak memiliki sheet');
+        return;
+      }
+
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[firstSheetName], {
+        defval: '',
+      });
+
+      if (rawRows.length === 0) {
+        toast.error('File Excel kosong');
+        return;
+      }
+
+      const normalizeHeader = (key: string) =>
+        key
+          .toLowerCase()
+          .replace(/\*|\(.*?\)/g, '')
+          .replace(/[^a-z0-9]/g, '');
+
+      const mappedProjects = rawRows.map((row) => {
+        const normalized: Record<string, any> = {};
+        for (const [k, v] of Object.entries(row)) {
+          normalized[normalizeHeader(k)] = v;
+        }
+        return {
+          projectCode: normalized.projectid || normalized.projectcode || normalized.code || '',
+          projectName: normalized.projectname || normalized.name || normalized.namaproject || '',
+          customer: normalized.customer || normalized.client || '',
+          region: normalized.region || normalized.area || '',
+          startDate: normalized.startdate || normalized.tanggalmulai || '',
+          pic: normalized.pic || '',
+          whatsappNumber: normalized.whatsappnumber || normalized.whatsapp || normalized.nohp || '',
+          projectType: normalized.projecttype || normalized.type || '',
+          status: normalized.status || 'PLANNING',
+        };
+      });
+
+      const { data } = await api.post('/api/projects/import', { projects: mappedProjects });
+      const skipped = Array.isArray(data?.errors) ? data.errors.length : 0;
+      if (skipped > 0) {
+        toast.success(`${data.insertedCount} project berhasil diimport (${skipped} baris dilewati)`);
+      } else {
+        toast.success(`${data.insertedCount} project berhasil diimport`);
+      }
+      fetchProjects();
+    } catch (error: any) {
+      console.error('Failed to import projects:', error);
+      toast.error(error?.response?.data?.message || 'Gagal mengimport file Excel');
+    } finally {
+      setIsImporting(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
     }
   };
 
@@ -405,12 +719,79 @@ export default function ProjectsPage() {
         </DialogContent>
       </Dialog>
 
+      <Dialog open={isBulkDeleteOpen} onOpenChange={setIsBulkDeleteOpen}>
+        <DialogContent className="sm:max-w-[425px]">
+          <DialogHeader>
+            <DialogTitle>Delete {selectedIds.length} Selected Projects?</DialogTitle>
+            <DialogDescription>
+              This will permanently delete {selectedIds.length} selected project(s) and their activity logs. This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="pt-4">
+            <Button variant="outline" onClick={() => setIsBulkDeleteOpen(false)} disabled={isBulkDeleting}>
+              Cancel
+            </Button>
+            <Button variant="destructive" onClick={handleBulkDelete} disabled={isBulkDeleting}>
+              {isBulkDeleting ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
+              Delete ({selectedIds.length})
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Search and Action */}
       <div className="flex flex-col gap-4 animate-fade-in w-full" style={{ animationDelay: '100ms' }}>
-        <div className="flex justify-end items-center">
-          <Button className="gap-2 w-full sm:w-auto" onClick={openCreateDialog}>
-            <Plus className="w-4 h-4" /> New Project
-          </Button>
+        <input
+          type="file"
+          accept=".xlsx,.xls,.csv"
+          className="hidden"
+          ref={fileInputRef}
+          onChange={handleImportFile}
+        />
+        <div className="flex flex-wrap justify-between items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {hasActiveColumnFilters && (
+              <Button variant="ghost" size="sm" onClick={resetColumnFiltersAndSort} className="gap-1.5 text-muted-foreground">
+                <X className="w-3.5 h-3.5" /> Reset Filter Kolom
+              </Button>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+            <Button variant="ghost" size="sm" className="gap-1.5 text-muted-foreground" onClick={handleDownloadTemplate}>
+              <FileSpreadsheet className="w-4 h-4" /> Template
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="gap-1.5"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isImporting}
+            >
+              {isImporting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+              Import Excel
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                type="button"
+                className="inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-md text-sm font-medium transition-colors border border-input bg-background shadow-xs hover:bg-accent hover:text-accent-foreground h-8 px-3"
+              >
+                <Download className="w-4 h-4" /> Export
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuItem onClick={() => handleExport('xlsx')} className="cursor-pointer">
+                  <FileSpreadsheet className="mr-2 h-4 w-4 text-green-600" />
+                  Export Excel (.xlsx)
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => handleExport('csv')} className="cursor-pointer">
+                  <FileText className="mr-2 h-4 w-4 text-blue-600" />
+                  Export CSV (.csv)
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button className="gap-2 w-full sm:w-auto" onClick={openCreateDialog}>
+              <Plus className="w-4 h-4" /> New Project
+            </Button>
+          </div>
         </div>
 
         <div className="flex flex-wrap gap-4 items-end w-full">
@@ -458,30 +839,175 @@ export default function ProjectsPage() {
         </div>
       </div>
 
-      <div className="animate-fade-in w-full min-w-0" style={{ animationDelay: '200ms' }}>
+      <div className="animate-fade-in w-full min-w-0 space-y-3" style={{ animationDelay: '200ms' }}>
+        {selectedIds.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary/20 bg-primary/5 px-4 py-2.5 text-sm">
+            <div className="flex items-center gap-3">
+              <span className="font-medium text-primary">{selectedIds.length} project dipilih</span>
+              {selectedIds.length < processedProjects.length && (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  className="h-auto p-0 text-xs"
+                  onClick={() => setSelectedIds(processedProjects.map((p) => p.id))}
+                >
+                  Pilih semua ({processedProjects.length})
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs text-muted-foreground"
+                onClick={() => setSelectedIds([])}
+              >
+                Batal pilih
+              </Button>
+            </div>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              className="gap-1.5 h-8"
+              onClick={() => setIsBulkDeleteOpen(true)}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete Selected ({selectedIds.length})
+            </Button>
+          </div>
+        )}
         {loading ? (
           <div className="p-8 text-center flex flex-col items-center bg-card border rounded-xl ">
             <Loader2 className="w-8 h-8 text-primary animate-spin mb-4" />
             <p className="text-muted-foreground">Loading projects...</p>
           </div>
-        ) : projects.length > 0 ? (
+        ) : processedProjects.length > 0 ? (
           <>
             <Table className="whitespace-nowrap">
               <TableHeader>
                 <TableRow>
-                  <TableHead className="w-[150px]">Project ID</TableHead>
-                  <TableHead className="w-[250px]">Project Name</TableHead>
-                  <TableHead className="w-[200px]">Customer</TableHead>
-                  <TableHead className="w-[200px]">Region</TableHead>
-                  <TableHead className="w-[150px]">Start Date</TableHead>
-                  <TableHead className="w-[200px]">PIC</TableHead>
-                  <TableHead className="w-[120px]">Status</TableHead>
+                  <TableHead className="w-[44px]">
+                    <Checkbox
+                      aria-label="Select all on page"
+                      checked={isAllPageSelected}
+                      onCheckedChange={(checked) => toggleSelectAllPage(Boolean(checked))}
+                    />
+                  </TableHead>
+                  <TableHead className="w-[160px]">
+                    <ColumnHeaderFilterSort
+                      title="Project ID"
+                      sortDirection={columnSort.key === 'projectCode' ? columnSort.direction : null}
+                      onSortChange={(dir) => handleColumnSortChange('projectCode', dir)}
+                      filterType="text"
+                      filterValue={columnFilters.projectCode}
+                      onFilterChange={(val) => {
+                        setColumnFilters((prev) => ({ ...prev, projectCode: val }));
+                        setPage(1);
+                      }}
+                    />
+                  </TableHead>
+                  <TableHead className="w-[260px]">
+                    <ColumnHeaderFilterSort
+                      title="Project Name"
+                      sortDirection={columnSort.key === 'projectName' ? columnSort.direction : null}
+                      onSortChange={(dir) => handleColumnSortChange('projectName', dir)}
+                      filterType="text"
+                      filterValue={columnFilters.projectName}
+                      onFilterChange={(val) => {
+                        setColumnFilters((prev) => ({ ...prev, projectName: val }));
+                        setPage(1);
+                      }}
+                    />
+                  </TableHead>
+                  <TableHead className="w-[200px]">
+                    <ColumnHeaderFilterSort
+                      title="Customer"
+                      sortDirection={columnSort.key === 'customer' ? columnSort.direction : null}
+                      onSortChange={(dir) => handleColumnSortChange('customer', dir)}
+                      filterType="text"
+                      filterValue={columnFilters.customer}
+                      onFilterChange={(val) => {
+                        setColumnFilters((prev) => ({ ...prev, customer: val }));
+                        setPage(1);
+                      }}
+                    />
+                  </TableHead>
+                  <TableHead className="w-[200px]">
+                    <ColumnHeaderFilterSort
+                      title="Region"
+                      sortDirection={columnSort.key === 'region' ? columnSort.direction : null}
+                      onSortChange={(dir) => handleColumnSortChange('region', dir)}
+                      filterType="text"
+                      filterValue={columnFilters.region}
+                      onFilterChange={(val) => {
+                        setColumnFilters((prev) => ({ ...prev, region: val }));
+                        setPage(1);
+                      }}
+                    />
+                  </TableHead>
+                  <TableHead className="w-[160px]">
+                    <ColumnHeaderFilterSort
+                      title="Start Date"
+                      sortDirection={columnSort.key === 'startDate' ? columnSort.direction : null}
+                      onSortChange={(dir) => handleColumnSortChange('startDate', dir)}
+                      filterType="date-range"
+                      dateFrom={columnFilters.startDateFrom}
+                      dateTo={columnFilters.startDateTo}
+                      onDateRangeChange={(from, to) => {
+                        setColumnFilters((prev) => ({ ...prev, startDateFrom: from, startDateTo: to }));
+                        setPage(1);
+                      }}
+                    />
+                  </TableHead>
+                  <TableHead className="w-[200px]">
+                    <ColumnHeaderFilterSort
+                      title="PIC"
+                      sortDirection={columnSort.key === 'pic' ? columnSort.direction : null}
+                      onSortChange={(dir) => handleColumnSortChange('pic', dir)}
+                      filterType="text"
+                      filterValue={columnFilters.pic}
+                      onFilterChange={(val) => {
+                        setColumnFilters((prev) => ({ ...prev, pic: val }));
+                        setPage(1);
+                      }}
+                    />
+                  </TableHead>
+                  <TableHead className="w-[140px]">
+                    <ColumnHeaderFilterSort
+                      title="Status"
+                      sortDirection={columnSort.key === 'status' ? columnSort.direction : null}
+                      onSortChange={(dir) => handleColumnSortChange('status', dir)}
+                      filterType="select"
+                      selectOptions={[
+                        { label: 'Planning', value: 'PLANNING' },
+                        { label: 'In Progress', value: 'IN_PROGRESS' },
+                        { label: 'Completed', value: 'COMPLETED' },
+                        { label: 'On Hold', value: 'ON_HOLD' },
+                      ]}
+                      selectedValues={columnFilters.status}
+                      onSelectedValuesChange={(vals) => {
+                        setColumnFilters((prev) => ({ ...prev, status: vals }));
+                        setPage(1);
+                      }}
+                    />
+                  </TableHead>
                   <TableHead className="w-[80px] text-right">Action</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {projects.slice((page - 1) * pageSize, page * pageSize).map((project) => (
-                  <TableRow key={project.id} className="hover:bg-muted/30 group">
+                {paginatedProjects.map((project) => (
+                  <TableRow
+                    key={project.id}
+                    className={`hover:bg-muted/30 group ${selectedIds.includes(project.id) ? 'bg-primary/5' : ''}`}
+                  >
+                    <TableCell className="w-[44px]">
+                      <Checkbox
+                        aria-label={`Select ${project.projectName}`}
+                        checked={selectedIds.includes(project.id)}
+                        onCheckedChange={(checked) => toggleSelectOne(project.id, Boolean(checked))}
+                      />
+                    </TableCell>
                     <TableCell className="font-medium text-primary w-[150px]">
                       <div className="flex items-center gap-1.5">
                         <Hash className="w-3.5 h-3.5 text-primary opacity-70" />
@@ -565,7 +1091,7 @@ export default function ProjectsPage() {
               </TableBody>
             </Table>
             <DataTablePagination 
-              totalItems={projects.length} 
+              totalItems={processedProjects.length} 
               pageSize={pageSize} 
               currentPage={page} 
               onPageChange={setPage} 
@@ -575,10 +1101,18 @@ export default function ProjectsPage() {
         ) : (
           <div className="text-center py-16 bg-card border rounded-xl ">
             <FolderKanban className="w-12 h-12 text-muted-foreground mx-auto mb-3 opacity-50" />
-            <p className="text-muted-foreground">No projects found</p>
-            <Button variant="link" onClick={openCreateDialog} className="mt-2">
-              Create your first project
-            </Button>
+            <p className="text-muted-foreground">
+              {hasActiveColumnFilters ? 'No projects match your column filters' : 'No projects found'}
+            </p>
+            {hasActiveColumnFilters ? (
+              <Button variant="link" onClick={resetColumnFiltersAndSort} className="mt-2">
+                Reset column filters
+              </Button>
+            ) : (
+              <Button variant="link" onClick={openCreateDialog} className="mt-2">
+                Create your first project
+              </Button>
+            )}
           </div>
         )}
       </div>

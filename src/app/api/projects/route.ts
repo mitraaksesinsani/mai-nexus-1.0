@@ -196,20 +196,55 @@ export async function DELETE(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
+    const idsParam = searchParams.get('ids');
 
-    if (!id) {
-      return NextResponse.json({ message: 'Missing project ID' }, { status: 400 });
+    let idsToDelete: string[] = [];
+    if (id) {
+      idsToDelete = [id];
+    } else if (idsParam) {
+      idsToDelete = idsParam.split(',').map((s) => s.trim()).filter(Boolean);
+    } else {
+      try {
+        const body = await request.json();
+        if (Array.isArray(body?.ids)) {
+          idsToDelete = body.ids.map((s: any) => String(s).trim()).filter(Boolean);
+        }
+      } catch {
+        // No JSON body provided
+      }
     }
 
-    const res = await pool.query(`DELETE FROM projects WHERE id = $1 RETURNING id`, [id]);
+    if (idsToDelete.length === 0) {
+      return NextResponse.json({ message: 'Missing project ID(s)' }, { status: 400 });
+    }
+
+    const res = await pool.query(
+      `DELETE FROM projects WHERE id = ANY($1::uuid[]) RETURNING id`,
+      [idsToDelete]
+    );
 
     if (res.rowCount === 0) {
       return NextResponse.json({ message: 'Project not found' }, { status: 404 });
     }
 
-    return NextResponse.json({ message: 'Project deleted successfully' }, { status: 200 });
+    return NextResponse.json(
+      {
+        message:
+          res.rowCount === 1
+            ? 'Project deleted successfully'
+            : `${res.rowCount} projects deleted successfully`,
+        deletedCount: res.rowCount,
+      },
+      { status: 200 }
+    );
   } catch (error: any) {
     console.error('Error deleting project:', error);
+    if (error?.code === '23503') {
+      return NextResponse.json(
+        { message: 'Project tidak dapat dihapus karena masih digunakan oleh data lain (RFC/PR/Logistik).' },
+        { status: 409 }
+      );
+    }
     return NextResponse.json({ message: 'Internal server error' }, { status: 500 });
   }
 }

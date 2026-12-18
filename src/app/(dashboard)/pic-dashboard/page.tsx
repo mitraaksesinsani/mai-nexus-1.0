@@ -22,7 +22,8 @@ import {
   Clock,
   ExternalLink,
   Eye,
-  EyeOff
+  EyeOff,
+  FileDown
 } from 'lucide-react';
 import api from '@/lib/api';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -106,6 +107,34 @@ interface DashboardData {
   recentTransactions: RecentTransaction[];
 }
 
+const TRANSACTION_TYPE_LABELS: Record<string, string> = {
+  OUT_MANUAL_ADJUSTMENT: 'MANUAL OUT',
+  IN_MANUAL_ENTRY: 'MANUAL ENTRY',
+  MANUAL_ENTRY: 'MANUAL ENTRY',
+  DO_RECEIPT: 'DO RECEIPT',
+  RFC_ISSUE: 'RFC ISSUE',
+};
+
+function formatTransactionType(type?: string): string {
+  if (!type) return '-';
+  const upper = type.toUpperCase();
+  return TRANSACTION_TYPE_LABELS[upper] || upper.replace(/_/g, ' ');
+}
+
+function getTransactionDisplay(tx: RecentTransaction) {
+  const upper = (tx.transactionType || '').toUpperCase();
+  const isOutflow = tx.quantity < 0 || ['ISSUE', 'OUT', 'RFC'].some((t) => upper.includes(t));
+  const isInflow = !isOutflow && ['RECEIPT', 'IN', 'PURCHASE'].some((t) => upper.includes(t));
+  const absQty = Math.abs(Number(tx.quantity) || 0).toLocaleString('id-ID');
+  const prefix = isOutflow ? '-' : isInflow ? '+' : '';
+  return {
+    label: formatTransactionType(tx.transactionType),
+    isInflow,
+    isOutflow,
+    formattedQty: `${prefix}${absQty}`,
+  };
+}
+
 export default function PicDashboardPage() {
   const { user } = useAuth();
   const [data, setData] = useState<DashboardData | null>(null);
@@ -143,6 +172,218 @@ export default function PicDashboardPage() {
   const handleWarehouseChange = (val: string) => {
     setSelectedWarehouseId(val);
     setCurrentPage(1);
+  };
+
+  const handleExportPdf = () => {
+    if (!data) return;
+
+    const escapeHtml = (val: unknown) =>
+      String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+    const warehouseTitle =
+      selectedWarehouseId === 'ALL'
+        ? `Semua Gudang Terkait (${data.assignedWarehouses.length})`
+        : activeWh?.name || 'Gudang Operasional';
+
+    const printedAt = new Date().toLocaleString('id-ID', {
+      dateStyle: 'long',
+      timeStyle: 'short',
+    });
+
+    const filterLabel =
+      stockFilter === 'LOW'
+        ? 'Stok Menipis (<= 10)'
+        : stockFilter === 'AVAILABLE'
+        ? 'Stok Aman (> 10)'
+        : 'Semua Status';
+
+    const stockRowsHtml =
+      filteredStocks.length === 0
+        ? `<tr><td colspan="7" style="text-align:center;color:#64748b;padding:16px;">Tidak ada data stok material yang sesuai.</td></tr>`
+        : filteredStocks
+            .map((s, idx) => {
+              const statusText =
+                s.quantity === 0 ? 'Habis' : s.quantity <= 10 ? 'Menipis' : 'Aman';
+              const statusColor =
+                s.quantity === 0
+                  ? '#dc2626'
+                  : s.quantity <= 10
+                  ? '#d97706'
+                  : '#059669';
+              return `
+                <tr>
+                  <td style="text-align:center;">${idx + 1}</td>
+                  <td style="font-family:monospace;">${escapeHtml(s.materialCode)}</td>
+                  <td>
+                    <div style="font-weight:600;">${escapeHtml(s.materialName)}</div>
+                    ${s.category ? `<div style="font-size:10px;color:#64748b;">${escapeHtml(s.category)}</div>` : ''}
+                  </td>
+                  <td>${escapeHtml(s.warehouseName)}</td>
+                  <td style="text-align:right;font-weight:600;">${s.quantity.toLocaleString('id-ID')}</td>
+                  <td>${escapeHtml(s.unit || 'pcs')}</td>
+                  <td style="text-align:center;font-weight:600;color:${statusColor};">${statusText}</td>
+                </tr>`;
+            })
+            .join('');
+
+    const txList = data.recentTransactions || [];
+    const txRowsHtml =
+      txList.length === 0
+        ? `<tr><td colspan="6" style="text-align:center;color:#64748b;padding:16px;">Belum ada aktivitas transaksi.</td></tr>`
+        : txList
+            .map((tx) => {
+              const { label, formattedQty } = getTransactionDisplay(tx);
+              return `
+                <tr>
+                  <td>${escapeHtml(
+                    new Date(tx.createdAt).toLocaleString('id-ID', {
+                      dateStyle: 'medium',
+                      timeStyle: 'short',
+                    })
+                  )}</td>
+                  <td style="font-weight:600;">${escapeHtml(label)}</td>
+                  <td>
+                    <div style="font-weight:600;">${escapeHtml(tx.materialName)}</div>
+                    <div style="font-size:10px;color:#64748b;">${escapeHtml(tx.materialCode)}</div>
+                  </td>
+                  <td>${escapeHtml(tx.warehouseName)}</td>
+                  <td style="text-align:right;font-weight:600;">${escapeHtml(formattedQty)} ${escapeHtml(tx.unit || 'pcs')}</td>
+                  <td>${escapeHtml(tx.createdByName || 'System')}</td>
+                </tr>`;
+            })
+            .join('');
+
+    const html = `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <title>Laporan PIC Warehouse Dashboard - ${escapeHtml(warehouseTitle)}</title>
+  <style>
+    @page { size: A4; margin: 14mm; }
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 0; font-size: 11px; line-height: 1.45; }
+    .header { border-bottom: 2px solid #b91c1c; padding-bottom: 10px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; }
+    .title { font-size: 18px; font-weight: 700; margin: 0; color: #0f172a; }
+    .subtitle { font-size: 11px; color: #475569; margin-top: 2px; }
+    .meta { text-align: right; font-size: 10px; color: #475569; }
+    .info-bar { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 12px; margin-bottom: 14px; display: flex; flex-wrap: wrap; gap: 16px; font-size: 11px; }
+    .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 16px; }
+    .metric-card { border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; background: #ffffff; }
+    .metric-label { font-size: 10px; color: #64748b; }
+    .metric-value { font-size: 16px; font-weight: 700; margin-top: 2px; }
+    h2 { font-size: 13px; font-weight: 700; margin: 16px 0 8px; color: #0f172a; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+    th, td { border: 1px solid #e2e8f0; padding: 6px 8px; text-align: left; vertical-align: top; }
+    th { background: #f1f5f9; font-size: 10px; text-transform: uppercase; letter-spacing: 0.03em; color: #334155; }
+    tr { page-break-inside: avoid; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1 class="title">Laporan PIC Warehouse Dashboard</h1>
+      <div class="subtitle">MAI NIMS — Inventory &amp; Warehouse Management</div>
+    </div>
+    <div class="meta">
+      <div><strong>Dicetak:</strong> ${escapeHtml(printedAt)}</div>
+      <div><strong>Oleh:</strong> ${escapeHtml(user?.name || data.user?.name || '-')}</div>
+    </div>
+  </div>
+
+  <div class="info-bar">
+    <div><strong>Gudang:</strong> ${escapeHtml(warehouseTitle)}</div>
+    ${activeWh?.code ? `<div><strong>Kode:</strong> ${escapeHtml(activeWh.code)}</div>` : ''}
+    ${activeWh?.location ? `<div><strong>Lokasi:</strong> ${escapeHtml(activeWh.location)}</div>` : ''}
+    ${activeWh?.picName ? `<div><strong>PIC:</strong> ${escapeHtml(activeWh.picName)}</div>` : ''}
+    <div><strong>Filter Status:</strong> ${escapeHtml(filterLabel)}</div>
+    ${search.trim() ? `<div><strong>Pencarian:</strong> "${escapeHtml(search.trim())}"</div>` : ''}
+  </div>
+
+  <div class="metrics">
+    <div class="metric-card">
+      <div class="metric-label">Total Stok Barang</div>
+      <div class="metric-value">${(data.metrics.totalStock || 0).toLocaleString('id-ID')}</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">Varian Material (SKU)</div>
+      <div class="metric-value">${(data.metrics.totalSkus || 0).toLocaleString('id-ID')}</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">Stok Menipis (&le; 10)</div>
+      <div class="metric-value" style="color:#d97706;">${data.metrics.lowStockCount || 0}</div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">Gudang Dikelola</div>
+      <div class="metric-value">${data.metrics.totalWarehouses || 0}</div>
+    </div>
+  </div>
+
+  <h2>Daftar Stok Material (${filteredStocks.length})</h2>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:32px;text-align:center;">No</th>
+        <th style="width:110px;">Kode Material</th>
+        <th>Nama Material &amp; Kategori</th>
+        <th style="width:140px;">Gudang</th>
+        <th style="width:80px;text-align:right;">Stok Fisik</th>
+        <th style="width:60px;">Satuan</th>
+        <th style="width:70px;text-align:center;">Status</th>
+      </tr>
+    </thead>
+    <tbody>${stockRowsHtml}</tbody>
+  </table>
+
+  <h2>Log Aktivitas Gudang Terkini (${txList.length})</h2>
+  <table>
+    <thead>
+      <tr>
+        <th style="width:120px;">Waktu</th>
+        <th style="width:90px;">Tipe Mutasi</th>
+        <th>Material</th>
+        <th style="width:130px;">Gudang</th>
+        <th style="width:90px;text-align:right;">Kuantitas</th>
+        <th style="width:110px;">PIC / Operator</th>
+      </tr>
+    </thead>
+    <tbody>${txRowsHtml}</tbody>
+  </table>
+</body>
+</html>`;
+
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow?.document;
+    if (!doc) {
+      document.body.removeChild(iframe);
+      return;
+    }
+
+    doc.open();
+    doc.write(html);
+    doc.close();
+
+    setTimeout(() => {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+      setTimeout(() => {
+        if (document.body.contains(iframe)) {
+          document.body.removeChild(iframe);
+        }
+      }, 1000);
+    }, 250);
   };
 
   // Filter stocks by search and stock filter
@@ -289,6 +530,18 @@ export default function PicDashboardPage() {
               </Select>
             </div>
           )}
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleExportPdf}
+            disabled={loading || !data}
+            className="gap-1.5"
+            title="Export laporan ke PDF"
+          >
+            <FileDown className="h-4 w-4" />
+            <span>Export PDF</span>
+          </Button>
 
           <Button 
             variant="outline" 
@@ -775,8 +1028,7 @@ export default function PicDashboardPage() {
                 </div>
               ) : (
                 data.recentTransactions.map((tx) => {
-                  const isReceive = ['RECEIPT', 'IN', 'PURCHASE'].some((t) => tx.transactionType?.toUpperCase().includes(t));
-                  const isIssue = ['ISSUE', 'OUT', 'RFC'].some((t) => tx.transactionType?.toUpperCase().includes(t));
+                  const { label, isInflow, isOutflow, formattedQty } = getTransactionDisplay(tx);
 
                   return (
                     <div key={tx.id} className="p-3.5 flex flex-col gap-2 hover:bg-muted/20 transition-colors">
@@ -791,10 +1043,10 @@ export default function PicDashboardPage() {
                         </div>
                         <div className="shrink-0">
                           <Badge 
-                            variant={isReceive ? 'default' : isIssue ? 'destructive' : 'secondary'}
+                            variant={isInflow ? 'default' : isOutflow ? 'destructive' : 'secondary'}
                             className="text-[10px] uppercase font-semibold"
                           >
-                            {tx.transactionType}
+                            {label}
                           </Badge>
                         </div>
                       </div>
@@ -807,8 +1059,8 @@ export default function PicDashboardPage() {
                           })}
                         </span>
                         <div>
-                          <span className={`font-bold text-sm ${isReceive ? 'text-emerald-600 dark:text-emerald-400' : isIssue ? 'text-foreground' : ''}`}>
-                            {isReceive ? `+${tx.quantity}` : `-${tx.quantity}`}
+                          <span className={`font-bold text-sm ${isInflow ? 'text-emerald-600 dark:text-emerald-400' : isOutflow ? 'text-foreground' : ''}`}>
+                            {formattedQty}
                           </span>{' '}
                           <span className="text-[11px] text-muted-foreground">{tx.unit || 'pcs'}</span>
                         </div>
@@ -856,8 +1108,7 @@ export default function PicDashboardPage() {
                     </tr>
                   ) : (
                     data.recentTransactions.map((tx) => {
-                      const isReceive = ['RECEIPT', 'IN', 'PURCHASE'].some((t) => tx.transactionType?.toUpperCase().includes(t));
-                      const isIssue = ['ISSUE', 'OUT', 'RFC'].some((t) => tx.transactionType?.toUpperCase().includes(t));
+                      const { label, isInflow, isOutflow, formattedQty } = getTransactionDisplay(tx);
 
                       return (
                         <tr key={tx.id} className="hover:bg-muted/30 transition-colors">
@@ -869,10 +1120,10 @@ export default function PicDashboardPage() {
                           </td>
                           <td className="px-4 py-3">
                             <Badge 
-                              variant={isReceive ? 'default' : isIssue ? 'destructive' : 'secondary'}
+                              variant={isInflow ? 'default' : isOutflow ? 'destructive' : 'secondary'}
                               className="text-[10px] uppercase font-semibold"
                             >
-                              {tx.transactionType}
+                              {label}
                             </Badge>
                           </td>
                           <td className="px-4 py-3">
@@ -883,8 +1134,8 @@ export default function PicDashboardPage() {
                             {tx.warehouseName}
                           </td>
                           <td className="px-4 py-3 text-right font-semibold text-foreground">
-                            <span className={isReceive ? 'text-emerald-600' : isIssue ? 'text-red-600' : ''}>
-                              {isReceive ? '+' : isIssue ? '-' : ''}{tx.quantity.toLocaleString('id-ID')}
+                            <span className={isInflow ? 'text-emerald-600' : isOutflow ? 'text-red-600' : ''}>
+                              {formattedQty}
                             </span>{' '}
                             <span className="text-xs font-normal text-muted-foreground">{tx.unit || 'pcs'}</span>
                           </td>

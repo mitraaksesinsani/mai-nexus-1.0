@@ -115,7 +115,7 @@ export async function POST(request: Request) {
     }
 
     let resolvedPicName = picName || null;
-    if (picId && !resolvedPicName) {
+    if (picId) {
       const uRes = await pool.query('SELECT name FROM users WHERE id = $1', [picId]);
       if (uRes.rows.length > 0) resolvedPicName = uRes.rows[0].name;
     }
@@ -169,7 +169,7 @@ export async function PUT(request: Request) {
     }
 
     let resolvedPicName = picName || null;
-    if (picId && !resolvedPicName) {
+    if (picId) {
       const uRes = await pool.query('SELECT name FROM users WHERE id = $1', [picId]);
       if (uRes.rows.length > 0) resolvedPicName = uRes.rows[0].name;
     }
